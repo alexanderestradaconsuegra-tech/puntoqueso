@@ -643,7 +643,9 @@ tr.toma-cont td:first-child{border-left:3px solid var(--ok);}
             <label>Efectivo</label><input type="number" id="mixtoEfectivo" min="0" step="1" oninput="calcMixed()">
             <label>Transferencia <span style="font-weight:500;color:var(--muted);">(Mercado Pago)</span></label><input type="number" id="mixtoTransf" min="0" step="1" oninput="calcMixed()">
             <label>Tarjeta <span style="font-weight:500;color:var(--muted);">(BancoEstado)</span></label><input type="number" id="mixtoTarjeta" min="0" step="1" oninput="calcMixed()">
+            <div id="mixtoTotal" style="margin-top:8px;font-size:13px;color:var(--text2);"></div>
             <div class="mixto-diff" id="mixtoDiff"></div>
+            <div id="mixtoCompletar" class="cat-chips" style="margin-top:6px;"></div>
           </div>
           <div id="posFechaBox" style="display:none;margin-top:12px;">
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;">Fecha de la venta
@@ -2197,6 +2199,7 @@ function renderCarrito(){
     </div>`;
   document.getElementById('posTotal').textContent=money(carritoTotal());
   efActualizar();
+  if(METODO_PAGO==='mixto') calcMixed();   // si cambia el carrito, el pago mixto se vuelve a comprobar
 }
 // ── Descuentos en la venta ──
 // Por línea: se cambia el precio de ese producto SOLO en esta venta (el producto conserva su precio).
@@ -2841,17 +2844,30 @@ function mostrarVentaLista(venta,items,total,recibido,vuelto,txtCerrar){
   document.getElementById('modalBg').style.display='flex';
   setTimeout(()=>document.getElementById('btnVentaImprimir')?.focus(),50);
 }
+// Pago mixto: el total se cobra en pesos enteros (los centavos de un peso por kilo se redondean al peso más cercano
+// y quedan en la boleta como línea "Redondeo"); los tres montos deben sumar EXACTAMENTE ese total.
+function totalMixto(){ return Math.round(carritoTotal()); }
 function calcMixed(){
-  const total=carritoTotal();
+  const box=document.getElementById('mixtoBox'); if(!box||METODO_PAGO!=='mixto') return;
+  const total=totalMixto();
   const {efectivo:ef,transferencia:tr,tarjeta:tj}=leerMixto();
-  const diff=total-(ef+tr+tj);
-  const diffEl=document.getElementById('mixtoDiff');
-  if(Math.abs(diff)<0.5){ diffEl.textContent='Cuadra ✓'; diffEl.className='mixto-diff ok'; document.getElementById('btnCobrar').disabled=false; }
-  else{ diffEl.textContent=(diff>0?'Falta ':'Sobra ')+money(Math.abs(diff)); diffEl.className='mixto-diff bad'; document.getElementById('btnCobrar').disabled=true; }
+  const diff=total-(Math.round(ef)+Math.round(tr)+Math.round(tj));
+  const diffEl=document.getElementById('mixtoDiff'), btn=document.getElementById('btnCobrar');
+  const tEl=document.getElementById('mixtoTotal'); if(tEl) tEl.innerHTML=CARRITO.length?`Total a pagar: <b>${money(total)}</b>`:'';
+  if(!CARRITO.length){ diffEl.textContent=''; diffEl.className='mixto-diff'; btn.disabled=false; const c0=document.getElementById('mixtoCompletar'); if(c0) c0.innerHTML=''; return; }
+  const comp=document.getElementById('mixtoCompletar');
+  if(diff===0){ diffEl.textContent='Cuadra ✓'; diffEl.className='mixto-diff ok'; btn.disabled=false; if(comp) comp.innerHTML=''; }
+  else{
+    diffEl.textContent=(diff>0?'Falta ':'Sobra ')+money(Math.abs(diff)); diffEl.className='mixto-diff bad'; btn.disabled=true;
+    // atajo: poner lo que falta en un medio (si sobra, no se ofrece)
+    if(comp) comp.innerHTML=diff>0?[['Completar con Efectivo','mixtoEfectivo',ef],['Completar con Transferencia','mixtoTransf',tr],['Completar con Tarjeta','mixtoTarjeta',tj]]
+      .map(([t,id,v])=>`<button type="button" class="cat-chip" onclick="completarMixto('${id}',${Math.round(v)+diff})">${t}</button>`).join(''):'';
+  }
 }
+function completarMixto(id,valor){ const el=document.getElementById(id); if(el){ el.value=valor; } calcMixed(); }
 
 function leerMixto(){
-  const v=id=>Math.max(0,Number(document.getElementById(id)?.value)||0);
+  const v=id=>Math.max(0,Math.round(Number(document.getElementById(id)?.value)||0));
   return {efectivo:v('mixtoEfectivo'),transferencia:v('mixtoTransf'),tarjeta:v('mixtoTarjeta')};
 }
 // Cuánto de una venta fue por cada medio de pago: define a qué cuenta llegó
@@ -2912,7 +2928,8 @@ async function cobrarVenta(){
   const cliente=clienteId?DB.clientes.find(c=>c.id==clienteId):null;
   const metodo=METODO_PAGO;
   const total0=carritoTotal();
-  const redondeo=metodo==='efectivo'?redondeoEfectivo(total0):0;   // solo efectivo puro; mixto lo cuadra quien cobra
+  // efectivo puro: se redondea a $10; pago mixto: al peso más cercano (los montos del mixto son enteros); otros medios: tal cual
+  const redondeo=metodo==='efectivo'?redondeoEfectivo(total0):(metodo==='mixto'?Math.round((Math.round(total0)-total0)*100)/100:0);
   const total=Math.round((total0+redondeo)*100)/100;
   const descVenta=descuentoVentaMonto(), descTotal=Math.round(descuentoTotalVenta());
   const recibido=metodo==='efectivo'?efectivoRecibido():null;
@@ -2923,7 +2940,7 @@ async function cobrarVenta(){
   let metodoDetalle=null, mixto=null;
   if(metodo==='mixto'){
     mixto=leerMixto();
-    if(Math.abs(total-(mixto.efectivo+mixto.transferencia+mixto.tarjeta))>=0.5){ toast('El pago mixto no cuadra con el total',true); return; }
+    if(Math.round(mixto.efectivo)+Math.round(mixto.transferencia)+Math.round(mixto.tarjeta)!==total){ toast(`El pago mixto no cuadra: los montos suman ${money(Math.round(mixto.efectivo)+Math.round(mixto.transferencia)+Math.round(mixto.tarjeta))} y el total es ${money(total)}`,true); calcMixed(); return; }
     metodoDetalle=`Efectivo: ${mixto.efectivo}, Transferencia: ${mixto.transferencia}, Tarjeta: ${mixto.tarjeta}`;
   }
   const montos=montosPorMedio(metodo,total,mixto);
