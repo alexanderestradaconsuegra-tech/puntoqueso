@@ -703,6 +703,14 @@ tr.toma-cont td:first-child{border-left:3px solid var(--ok);}
         </div>
         <label class="periodo-fecha">Fecha… <input type="date" id="filtroFechaVentas" onchange="setFechaVentas(this.value)"></label>
       </div>
+      <div class="cat-chips" id="ventasMedioChips" style="margin:-2px 0 10px;">
+        <button type="button" class="cat-chip active" data-med="" onclick="setMedioVentas('')">Todos los medios</button>
+        <button type="button" class="cat-chip" data-med="efectivo" onclick="setMedioVentas('efectivo')">Efectivo</button>
+        <button type="button" class="cat-chip" data-med="transferencia" onclick="setMedioVentas('transferencia')">Transferencia</button>
+        <button type="button" class="cat-chip" data-med="tarjeta" onclick="setMedioVentas('tarjeta')">Tarjeta (punto)</button>
+        <button type="button" class="cat-chip" data-med="mercadopago" onclick="setMedioVentas('mercadopago')">Link Mercado Pago</button>
+        <button type="button" class="cat-chip" data-med="mixto" onclick="setMedioVentas('mixto')">Solo mixtos</button>
+      </div>
       <div id="ventasTop" style="display:none;"></div>
       <div id="ventasListaBox">
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
@@ -4737,7 +4745,32 @@ async function eliminarPedido(id){
 // ══════════════════════════════════════════════════════════
 // Vista por período (Hoy por defecto): las filas se piden al servidor según el
 // período elegido, NO se filtra DB.ventas (que trae solo las últimas 200).
-let VENTAS_VIEW={periodo:'hoy',fecha:'',rows:[],req:0,modo:'lista',orden:'monto',top:[]};
+let VENTAS_VIEW={periodo:'hoy',fecha:'',rows:[],req:0,modo:'lista',orden:'monto',top:[],medio:''};
+// Cuánto de una venta entró por cada medio (un pago mixto reparte su total). Ventas antiguas sin reparto: todo al medio con que se pagó.
+const MEDIOS_FILTRO_VENTA=[['efectivo','Efectivo'],['transferencia','Transferencia'],['tarjeta','Tarjeta (punto)'],['mercadopago','Link Mercado Pago']];
+function montosDeVenta(v){
+  const m={efectivo:Number(v.monto_efectivo)||0,transferencia:Number(v.monto_transferencia)||0,tarjeta:Number(v.monto_tarjeta)||0,mercadopago:Number(v.monto_mercadopago)||0};
+  const t=Number(v.total)||0, suma=m.efectivo+m.transferencia+m.tarjeta+m.mercadopago;
+  if(suma>0&&suma>=t-1) return m;
+  const r={efectivo:0,transferencia:0,tarjeta:0,mercadopago:0};
+  if(v.metodo_pago in r) r[v.metodo_pago]=t;
+  return r;
+}
+function setMedioVentas(m){
+  VENTAS_VIEW.medio=m||'';
+  document.querySelectorAll('#ventasMedioChips .cat-chip').forEach(b=>b.classList.toggle('active',b.dataset.med===VENTAS_VIEW.medio));
+  pintarVentas(!VENTAS_VIEW.fecha&&VENTAS_VIEW.periodo==='todo');
+}
+function ventasFiltradasPorMedio(rows){
+  const med=VENTAS_VIEW.medio; if(!med) return rows;
+  return rows.filter(v=>med==='mixto'?v.metodo_pago==='mixto':montosDeVenta(v)[med]>0);
+}
+// Si se filtra por un medio y la venta fue mixta, se muestra cuánto de esa venta entró por ese medio
+function parteMedioHtml(v){
+  const med=VENTAS_VIEW.medio; if(!med||med==='mixto'||v.metodo_pago!=='mixto') return '';
+  const p=montosDeVenta(v)[med]; if(!(p>0)) return '';
+  return ` <b style="color:var(--text);">→ ${MEDIOS_FILTRO_VENTA.find(x=>x[0]===med)[1]}: ${money(p)}</b>`;
+}
 function ventaPorId(id){
   return VENTAS_VIEW.rows.find(v=>v.id===id)||DB.ventas.find(v=>v.id===id)||null;
 }
@@ -4768,20 +4801,28 @@ async function renderVentas(){
   pintarVentas(esTodo);
 }
 function pintarVentas(esTodo){
-  const rows=VENTAS_VIEW.rows;
+  const todas=VENTAS_VIEW.rows;
+  const rows=ventasFiltradasPorMedio(todas);
   const vigentes=rows.filter(v=>!v.anulada);
   const nAnuladas=rows.length-vigentes.length;
   const total=vigentes.reduce((s,v)=>s+Number(v.total||0),0);
+  // reparto del período por medio de pago (todas las ventas vigentes, sin filtrar por medio)
+  const porMedio={efectivo:0,transferencia:0,tarjeta:0,mercadopago:0};
+  todas.filter(v=>!v.anulada).forEach(v=>{ const m=montosDeVenta(v); for(const k in porMedio) porMedio[k]+=m[k]; });
+  const med=VENTAS_VIEW.medio, medNombre=med==='mixto'?'mixtas':(MEDIOS_FILTRO_VENTA.find(x=>x[0]===med)||[])[1];
+  const parteFiltro=med&&med!=='mixto'?vigentes.reduce((s,v)=>s+montosDeVenta(v)[med],0):0;
   document.getElementById('ventasResumen').innerHTML=
-    `<b class="num">${vigentes.length}</b> venta${vigentes.length===1?'':'s'} · total <b class="num">${money(total)}</b>`+
+    `<b class="num">${vigentes.length}</b> venta${vigentes.length===1?'':'s'}${med==='mixto'?(vigentes.length===1?' mixta':' mixtas'):(med?` con ${medNombre}`:'')} · total <b class="num">${money(total)}</b>`+
+    (med&&med!=='mixto'&&parteFiltro!==total?` · entró por ${medNombre}: <b class="num">${money(parteFiltro)}</b>`:'')+
     (nAnuladas?` · <span class="pr-anuladas">${nAnuladas} anulada${nAnuladas===1?'':'s'}</span>`:'')+
-    (esTodo?` <span class="pr-nota">(mostrando las últimas ${LIMITE_TODO})</span>`:'');
+    (esTodo?` <span class="pr-nota">(mostrando las últimas ${LIMITE_TODO})</span>`:'')+
+    `<div class="sub-xs" style="margin-top:4px;font-weight:500;">En este período: ${MEDIOS_FILTRO_VENTA.map(([k,n])=>`${n} <b>${money(porMedio[k])}</b>`).join(' · ')}</div>`;
   const puedeAnular=canDo('eliminarVentas');
   const badgeAnulada='<span class="badge anulado">Anulada</span>';
   document.getElementById('ventasBody').innerHTML=rows.map(v=>`
     <tr class="${v.anulada?'venta-anulada':''}"><td><input type="checkbox" class="bulk-chk" data-id="${v.id}" ${v.anulada?'disabled title="Venta anulada"':(bulkChecked('ventas',v.id)?'checked':'')} onchange="bulkToggle('ventas',${v.id},this.checked)"></td>
     <td>${v.boleta_numero||v.id}${v.anulada?` ${badgeAnulada}`:''}</td><td>${escapeHtml(v.cliente_nombre||'-')}</td><td class="num"><span class="${v.anulada?'tachado':''}">${money(v.total)}</span></td>
-    <td style="text-transform:capitalize;">${v.metodo_pago==='empleado'?'personal':v.metodo_pago}${v.metodo_pago_detalle?` <span style="color:var(--muted);font-size:11px;">(${escapeHtml(v.metodo_pago_detalle)})</span>`:''}</td>
+    <td style="text-transform:capitalize;">${v.metodo_pago==='empleado'?'personal':v.metodo_pago}${v.metodo_pago_detalle?` <span style="color:var(--muted);font-size:11px;">(${escapeHtml(v.metodo_pago_detalle)})</span>`:''}${parteMedioHtml(v)}</td>
     <td>${new Date(v.created_at).toLocaleString('es-CL')}</td>
     <td style="display:flex;gap:6px;flex-wrap:wrap;">
       <button class="btn secondary" style="padding:6px 10px;font-size:12px;" onclick="reimprimirVenta(${v.id})">🖨️ Boleta</button>
@@ -4795,7 +4836,7 @@ function pintarVentas(esTodo){
         <div class="lc-main">
           <div class="lc-top"><div class="lc-title">Boleta ${v.boleta_numero||v.id}</div><div class="lc-fig"><span class="${v.anulada?'tachado':''}">${money(v.total)}</span></div></div>
           <div class="lc-meta">${escapeHtml(v.cliente_nombre||'-')}<br>${new Date(v.created_at).toLocaleString('es-CL')}</div>
-          <div class="lc-badges">${v.anulada?badgeAnulada:''}<span class="badge" style="text-transform:capitalize;">${v.metodo_pago==='empleado'?'personal':v.metodo_pago}${v.metodo_pago_detalle?` (${escapeHtml(v.metodo_pago_detalle)})`:''}</span></div>
+          <div class="lc-badges">${v.anulada?badgeAnulada:''}<span class="badge" style="text-transform:capitalize;">${v.metodo_pago==='empleado'?'personal':v.metodo_pago}${v.metodo_pago_detalle?` (${escapeHtml(v.metodo_pago_detalle)})`:''}</span>${parteMedioHtml(v)?`<div style="margin-top:4px;font-size:12px;">${parteMedioHtml(v)}</div>`:''}</div>
         </div>
         <div class="lc-actions">
           <button class="lc-more" onclick="sheetAccionesVenta(${v.id})" aria-label="Acciones"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>
