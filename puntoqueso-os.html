@@ -6990,6 +6990,38 @@ function fcAplicarExtraccion(ext){
   fcRenderItems();
 }
 let FC_UID=null, _guardandoFactura=false;
+// Guardado de respaldo (sin la migración 048): paso a paso, pero si algo falla se DESHACE todo lo ya guardado.
+async function guardarFacturaSinMigracion(p,proveedor){
+  const hechos=[]; let fid=null;
+  const deshacer=async()=>{
+    for(const h of hechos.reverse()){ try{ await supa.rpc('mover_stock',{p_producto:h.producto_id,p_delta:-h.cantidad,p_tipo:'ajuste',p_motivo:'Deshacer factura que no se pudo guardar completa',p_origen:'compra',p_ref:fid,p_usuario:SESSION?.usuario||null,p_costo:null}); }catch(e){} }
+    if(fid){ try{ await supa.from('factura_compra_items').delete().eq('factura_id',fid); await supa.from('facturas_compra').delete().eq('id',fid); }catch(e){} }
+  };
+  try{
+    if(p.numero&&!p.permitir_duplicada){
+      const {data:dup}=await supa.from('facturas_compra').select('id').eq('proveedor_id',proveedor.id).eq('numero_factura',p.numero).limit(1);
+      if(dup&&dup.length&&!confirm(`Ya existe una factura N° ${p.numero} de ${proveedor.nombre}.\n\n¿Guardar esta de todas formas (si es otra distinta)?`)) return {data:null,error:{message:'Cancelaste: ya existía una factura con ese número.'}};
+    }
+    const total=p.items.reduce((s,i)=>s+Math.round(Number(i.cantidad)*Number(i.costo_unitario||0)),0);
+    const {data:fac,error:e1}=await supa.from('facturas_compra').insert({proveedor_id:proveedor.id,proveedor_nombre:proveedor.nombre,numero_factura:p.numero||null,fecha:p.fecha,total,estado_pago:p.estado_pago,pagado:p.estado_pago==='pagada'?total:0}).select();
+    if(e1||!fac||!fac[0]) throw new Error((e1&&e1.message)||'No se pudo crear la factura');
+    fid=fac[0].id;
+    for(const it of p.items){
+      const prod=DB.productos.find(x=>x.id===it.producto_id);
+      const sub=Math.round(Number(it.cantidad)*Number(it.costo_unitario||0));
+      const {error:e2}=await supa.from('factura_compra_items').insert({factura_id:fid,producto_id:it.producto_id,producto_nombre:prod?.nombre||'',cantidad:it.cantidad,costo_unitario:it.costo_unitario,subtotal:sub});
+      if(e2) throw new Error('No se pudo guardar una línea: '+e2.message);
+      const mv=await moverStock(it.producto_id,Number(it.cantidad),'entrada',`Factura de compra ${p.numero?'N° '+p.numero:'#'+fid} · ${proveedor.nombre}`,'compra',fid,Number(it.costo_unitario)||null);
+      if(!mv.ok) throw new Error('No se pudo sumar el stock de '+(prod?.nombre||'un producto'));
+      hechos.push({producto_id:it.producto_id,cantidad:Number(it.cantidad)});
+    }
+    if(p.estado_pago==='pagada') await generarGastoDesdeFactura(fac[0],proveedor,p.numero,p.fecha,total,p.cuenta);
+    return {data:{factura_id:fid,total,lineas:p.items.length,repetida:false},error:null};
+  }catch(e){
+    await deshacer();
+    return {data:null,error:{message:(e.message||String(e))+' (se deshizo todo lo que se había guardado)'}};
+  }
+}
 // Reintenta solo si falló la conexión (no si el servidor rechazó los datos). Es seguro por el uid de la factura.
 async function rpcConReintento(fn,args,intentos=3){
   let r;
@@ -7039,6 +7071,11 @@ async function guardarFacturaCompra(){
     if(r.error&&/^DUPLICADA/.test(r.error.message||'')){
       if(!confirm(`Ya existe una factura N° ${numero} de ${proveedor.nombre}.\n\n¿Guardar esta de todas formas (si es otra distinta)?`)){ fin(); return; }
       r=await rpcConReintento('crear_factura_compra',{p:{...payload,permitir_duplicada:true},p_usuario:SESSION.usuario});
+    }
+    // Si el servidor todavía no tiene la función nueva (migración 048 sin instalar), se guarda igual por el camino
+    // anterior, con deshacer automático si algo falla: ingresar una factura nunca debe quedar bloqueado.
+    if(r.error&&/could not find the function|schema cache|PGRST202|crear_factura_compra/i.test(r.error.message||'')){
+      r=await guardarFacturaSinMigracion(payload,proveedor);
     }
     if(r.error){
       fin();
