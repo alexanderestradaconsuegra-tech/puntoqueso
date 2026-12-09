@@ -7831,7 +7831,7 @@ async function confirmarCierreTurno(){
   if(!r){ btn.disabled=false; btn.textContent='Cerrar turno'; return; }
   const e=estadoDiferencia(r.turno.diferencia);
   const tel=(CONFIG_CACHE?.negocio_telefono||'').trim();
-  if(tel) enviarWhatsApp(tel,`*Cierre de turno ${r.turno.numero} · ${r.turno.cajero_nombre||r.turno.cajero}*\n${horaCL(r.turno.inicio_at)} a ${horaCL(r.turno.fin_at)}\n${e.clase==='cuadra'?'✅':'⚠️'} ${e.txt}\nDebía haber ${money(r.turno.total_esperado)} · contado ${money(r.turno.total_contado)}\nVendió ${money(r.turno.total_vendido)} en ${r.turno.ventas_cantidad} ventas`);
+  if(tel) enviarWhatsApp(tel,`*Cierre de turno ${r.turno.numero} · ${r.turno.cajero_nombre||r.turno.cajero}*\n${horaCL(r.turno.inicio_at)} a ${horaCL(r.turno.fin_at)}\n${e.clase==='cuadra'?'✅':'⚠️'} ${e.txt}\nDebía haber ${money(r.turno.total_esperado)} · contado ${money(r.turno.total_contado)}\n\n*Ventas por método de pago*\n${ventasPorMetodo(r.t).map(x=>`${x.nombre} (${x.cuenta}): ${money(x.monto)}`).join('\n')}\n*Total vendido: ${money(r.turno.total_vendido)}* · ${r.turno.ventas_cantidad} ventas`);
   document.getElementById('modalContent').innerHTML=`
     <h3>Turno ${r.turno.numero} cerrado</h3>
     <div class="caja-resultado ${e.clase}"><div>${e.det}</div><div class="big">${e.txt}</div></div>
@@ -7841,6 +7841,8 @@ async function confirmarCierreTurno(){
     ${r.t.retiros?`<div class="caja-linea"><span>− Retiros</span><b>${money(r.t.retiros)}</b></div>`:''}
     <div class="caja-linea"><span><b>Debía haber</b></span><b>${money(r.turno.total_esperado)}</b></div>
     <div class="caja-linea"><span><b>Contado</b></span><b>${money(r.turno.total_contado)}</b></div>
+    <div style="font-weight:800;font-size:13px;margin:14px 0 4px;">Ventas por método de pago</div>
+    ${ventasPorMetodo(r.t).map(x=>`<div class="caja-linea"><span>${x.nombre} <span class="sub-xs">→ ${x.cuenta}</span></span><b>${money(x.monto)}</b></div>`).join('')}
     <div class="caja-linea"><span><b>Total vendido</b> <span class="sub-xs">(${r.turno.ventas_cantidad} ventas)</span></span><b>${money(r.turno.total_vendido)}</b></div>
     <div class="sub-xs" style="margin-top:10px;">Imprime el reporte y entrégalo con el cajón. El siguiente cajero abre su turno contando lo que recibe. Si hoy no se vende más, cierra también el día.</div>
     <div class="actions">
