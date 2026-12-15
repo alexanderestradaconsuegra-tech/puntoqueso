@@ -7067,6 +7067,9 @@ async function guardarFacturaCompra(){
   // Guardado TODO-O-NADA en el servidor (factura + líneas + stock + pago): si algo falla no queda nada a medias,
   // los datos siguen en pantalla y se avisa. Cada envío lleva un identificador único (FC_UID): si la conexión se
   // corta y se reintenta, el servidor NO duplica la factura ni suma el stock dos veces.
+  // Cantidad fuera de lo normal (ej. 10300 en vez de 10,3 kg): se confirma antes de guardar.
+  const raras=FC_ITEMS.filter(i=>{ const pr=DB.productos.find(x=>x.id===i.producto_id); return Number(i.cantidad)>(pr&&pr.vender_por_peso?300:3000); });
+  if(raras.length&&!confirm('Revisa estas cantidades, parecen demasiado grandes:\n\n'+raras.map(i=>`• ${i.producto_nombre}: ${i.cantidad}`).join('\n')+'\n\n¿Son correctas? (Aceptar = guardar igual, Cancelar = corregir)')) return;
   if(_guardandoFactura) return;
   _guardandoFactura=true;
   const btn=document.getElementById('btnGuardarFactura'); if(btn){ btn.disabled=true; btn.textContent='Guardando…'; }
