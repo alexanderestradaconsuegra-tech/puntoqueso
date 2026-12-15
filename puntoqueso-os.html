@@ -7769,7 +7769,22 @@ async function calcularTotalesCaja(caja,hasta,turno){
   if(mR.error) throw mR.error;
   if(!turno&&caja.fecha) vR.data=(vR.data||[]).filter(v=>hoyChile(new Date(v.created_at))===caja.fecha);
   vR.data=(vR.data||[]).filter(v=>!v.fuera_caja);   // ventas del dueño fuera de la caja: no están en el cajón
-  const t={ventas_efectivo:0,ventas_transferencia:0,ventas_tarjeta:0,ventas_mercadopago:0,ventas_otro_mixto:0,ventas_cantidad:0,ventas_mixtas:0,retiros:0,ingresos:0,total_vendido:0};
+  const t={ventas_efectivo:0,ventas_transferencia:0,ventas_tarjeta:0,ventas_mercadopago:0,ventas_otro_mixto:0,ventas_cantidad:0,ventas_mixtas:0,retiros:0,ingresos:0,total_vendido:0,
+    fuera:{n:0,total:0,efectivo:0,transferencia:0,tarjeta:0,mercadopago:0}};
+  const mediosDe=v=>v.monto_transferencia!=null?{monto_efectivo:Number(v.monto_efectivo)||0,monto_transferencia:Number(v.monto_transferencia)||0,monto_tarjeta:Number(v.monto_tarjeta)||0,monto_mercadopago:Number(v.monto_mercadopago)||0}
+    :montosPorMedio(v.metodo_pago||'efectivo',Number(v.total)||0,v.metodo_pago==='mixto'?{efectivo:Number(v.monto_efectivo)||0,transferencia:Number(v.monto_otro)||0,tarjeta:0}:null);
+  // Ventas del dueño hechas fuera de la caja (mientras otro cajero tenía turno, o con la caja ya cerrada): no entran a los totales
+  // de arriba, pero SÍ se informan aparte con su medio de pago, porque la transferencia/tarjeta igual llegó al banco.
+  if(!turno&&caja.fecha){
+    try{
+      const finDia=new Date(Date.parse(caja.fecha+'T00:00:00Z')+29*3600e3).toISOString();
+      const fR=await supa.from('ventas').select('id,total,metodo_pago,estado_pago,monto_efectivo,monto_otro,monto_transferencia,monto_tarjeta,monto_mercadopago,created_at').eq('anulada',false).eq('fuera_caja',true).gte('created_at',caja.abierta_at||(caja.fecha+'T00:00:00Z')).lte('created_at',finDia);
+      (fR.data||[]).filter(v=>v.estado_pago!=='pendiente'&&hoyChile(new Date(v.created_at))===caja.fecha).forEach(v=>{
+        const m=mediosDe(v); t.fuera.n++; t.fuera.total+=Number(v.total)||0;
+        t.fuera.efectivo+=m.monto_efectivo; t.fuera.transferencia+=m.monto_transferencia; t.fuera.tarjeta+=m.monto_tarjeta; t.fuera.mercadopago+=m.monto_mercadopago;
+      });
+    }catch(e){ console.error('ventas fuera de caja',e); }
+  }
   (vR.data||[]).forEach(v=>{
     if(v.estado_pago==='pendiente') return;   // pedido facturado sin pagar: la plata aún no entra
     const total=Number(v.total)||0;
@@ -7917,6 +7932,22 @@ function ventasPorMetodo(t){
     ...(t.ventas_otro_mixto?[{nombre:'Mixto sin separar',cuenta:'Revisar',monto:t.ventas_otro_mixto}]:[]),
   ].filter(x=>x.monto||['Efectivo','Transferencia','Tarjeta'].includes(x.nombre));
 }
+// Ventas fuera de caja (del dueño): se muestran aparte, con su medio de pago
+function lineasFueraCaja(t){
+  const f=t&&t.fuera; if(!f||!f.n) return [];
+  const l=[];
+  if(f.efectivo) l.push(['Efectivo (no está en el cajón)',f.efectivo]);
+  if(f.transferencia) l.push(['Transferencia',f.transferencia]);
+  if(f.tarjeta) l.push(['Tarjeta',f.tarjeta]);
+  if(f.mercadopago) l.push(['Link Mercado Pago',f.mercadopago]);
+  return l;
+}
+function htmlFueraCaja(t){
+  const f=t&&t.fuera; if(!f||!f.n) return '';
+  return `<div style="font-weight:800;font-size:13px;margin:14px 0 2px;">Ventas fuera de caja (dueño)</div>
+    <div class="sub-xs" style="margin-bottom:4px;">No están sumadas arriba. ${f.n} venta${f.n===1?'':'s'} por ${money(f.total)}.</div>
+    ${lineasFueraCaja(t).map(([n,m])=>`<div class="caja-linea"><span>${n}</span><b>${money(m)}</b></div>`).join('')}`;
+}
 function mostrarResultadoCierre(c,t){
   const e=estadoDiferencia(c.diferencia);
   document.getElementById('modalContent').innerHTML=`
@@ -7931,6 +7962,7 @@ function mostrarResultadoCierre(c,t){
     <div style="font-weight:800;font-size:13px;margin:14px 0 4px;">Ventas por método de pago</div>
     ${ventasPorMetodo(t).map(x=>`<div class="caja-linea"><span>${x.nombre} <span class="sub-xs">→ ${x.cuenta}</span></span><b>${money(x.monto)}</b></div>`).join('')}
     <div class="caja-linea"><span><b>Total vendido</b> <span class="sub-xs">(${t.ventas_cantidad} venta${t.ventas_cantidad===1?'':'s'}${t.ventas_mixtas?`, ${t.ventas_mixtas} mixta${t.ventas_mixtas===1?'':'s'} repartida${t.ventas_mixtas===1?'':'s'}`:''})</span></span><b>${money(t.total_vendido)}</b></div>
+    ${htmlFueraCaja(t)}
     <div class="sub-xs" style="margin-top:10px;">El reporte se envió al WhatsApp del negocio. Imprímelo y entrégalo junto con el efectivo.</div>
     <div class="actions">
       <button class="btn secondary" onclick="closeModal()">Listo</button>
@@ -7969,6 +8001,7 @@ function textoReporteCierre(c,t){
   l.push('',`*Ventas por método de pago*`);
   ventasPorMetodo(t).forEach(x=>l.push(`${x.nombre} (${x.cuenta}): ${money(x.monto)}`));
   l.push(`*Total vendido: ${money(t.total_vendido)}* · ${t.ventas_cantidad} ventas`);
+  if(t.fuera&&t.fuera.n){ l.push('',`*Ventas fuera de caja (dueño), no sumadas arriba*`,`${t.fuera.n} venta${t.fuera.n===1?'':'s'}: ${money(t.fuera.total)}`); lineasFueraCaja(t).forEach(([n,m])=>l.push(`${n}: ${money(m)}`)); }
   l.push('',`*Debería entrar hoy*`,`Mercado Pago: ${money((t.ventas_transferencia||0)+(t.ventas_mercadopago||0))}`,`BancoEstado: ${money(t.ventas_tarjeta)}`);
   if(c.notas) l.push(`Notas: ${c.notas}`);
   return l.join('\n');
@@ -8127,6 +8160,7 @@ async function imprimirReporteCierre(id){
   </table>
   <div class="sec">POR MÉTODO DE PAGO</div>
   <table>${rMetodos(t)}</table>
+  ${t.fuera&&t.fuera.n?`<div class="sec">VENTAS FUERA DE CAJA (DUEÑO) — NO SUMADAS ARRIBA</div><table>${rFila(`${t.fuera.n} venta${t.fuera.n===1?'':'s'}`,money(t.fuera.total),'st')}${lineasFueraCaja(t).map(([n,m])=>rFila(n,money(m))).join('')}</table>`:''}
   <div class="sec">EFECTIVO EN CAJA</div>
   <table>
     ${rFila('Efectivo inicial',money(c.fondo_inicial))}
