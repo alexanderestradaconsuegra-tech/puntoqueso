@@ -6977,8 +6977,16 @@ function fcAplicarExtraccion(ext){
   for(const it of items){
     const nombreDetectado=String(it.producto_nombre||'').trim();
     if(!nombreDetectado) continue;
-    const nombreLower=nombreDetectado.toLowerCase();
-    const prod=DB.productos.find(p=>p.nombre.toLowerCase().includes(nombreLower)||nombreLower.includes(p.nombre.toLowerCase()));
+    // Coincidencia segura: nombre igual (sin tildes/mayúsculas) o, si no, UNA sola coincidencia parcial.
+    // Si hay dos o más posibles (p. ej. dos mozzarellas) queda "sin asignar" y se elige a mano:
+    // antes tomaba la primera y el stock podía sumarse al producto equivocado.
+    const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+    const nombreLower=norm(nombreDetectado);
+    let prod=DB.productos.find(p=>norm(p.nombre)===nombreLower);
+    if(!prod){
+      const parc=DB.productos.filter(p=>{ const n=norm(p.nombre); return n.length>=4&&(n.includes(nombreLower)||nombreLower.includes(n)); });
+      if(parc.length===1) prod=parc[0];
+    }
     const cantidad=Number(it.cantidad)||0;
     const costo=Number(it.costo_unitario)||0;
     if(prod){
