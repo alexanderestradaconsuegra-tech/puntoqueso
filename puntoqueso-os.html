@@ -7756,7 +7756,8 @@ async function registrarSalidaAlCerrar(cierre,d){
 // Totales de la caja: ventas desde la apertura (sin anuladas) y movimientos.
 // turno: si viene, solo las ventas y movimientos de ese turno
 async function calcularTotalesCaja(caja,hasta,turno){
-  let q=supa.from('ventas').select('id,fuera_caja,total,metodo_pago,estado_pago,monto_efectivo,monto_otro,monto_transferencia,monto_tarjeta,monto_mercadopago,registrado_por,created_at,boleta_numero').eq('anulada',false);
+  const COLS_V='id,fuera_caja,total,metodo_pago,estado_pago,monto_efectivo,monto_otro,monto_transferencia,monto_tarjeta,monto_mercadopago,registrado_por,created_at,boleta_numero';
+  let q=supa.from('ventas').select(COLS_V).eq('anulada',false);
   let qm=supa.from('caja_movimientos').select('*').eq('cierre_id',caja.id).order('created_at');
   if(turno){ q=q.eq('turno_id',turno.id); qm=qm.eq('turno_id',turno.id); }
   else{
@@ -7767,6 +7768,20 @@ async function calcularTotalesCaja(caja,hasta,turno){
   const [vR,mR]=await Promise.all([q.order('created_at'),qm]);
   if(vR.error) throw vR.error;
   if(mR.error) throw mR.error;
+  // El día también suma TODAS las ventas de sus turnos, aunque la hora de cierre guardada sea incorrecta (reloj mal del equipo):
+  // si no, el cierre del día podía quedar en 0 mientras los turnos sí traían las ventas.
+  if(!turno){
+    const {data:trs}=await supa.from('turnos_caja').select('id').eq('cierre_id',caja.id);
+    const ids=(trs||[]).map(x=>x.id);
+    if(ids.length){
+      const {data:vt,error:eT}=await supa.from('ventas').select(COLS_V).eq('anulada',false).in('turno_id',ids);
+      if(eT) throw eT;
+      vR.data=vR.data||[];
+      const ya=new Set(vR.data.map(v=>v.id));
+      (vt||[]).forEach(v=>{ if(!ya.has(v.id)) vR.data.push(v); });
+      vR.data.sort((x,y)=>String(x.created_at).localeCompare(String(y.created_at)));
+    }
+  }
   if(!turno&&caja.fecha) vR.data=(vR.data||[]).filter(v=>hoyChile(new Date(v.created_at))===caja.fecha);
   vR.data=(vR.data||[]).filter(v=>!v.fuera_caja);   // ventas del dueño fuera de la caja: no están en el cajón
   const t={ventas_efectivo:0,ventas_transferencia:0,ventas_tarjeta:0,ventas_mercadopago:0,ventas_otro_mixto:0,ventas_cantidad:0,ventas_mixtas:0,retiros:0,ingresos:0,total_vendido:0,
